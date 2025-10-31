@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Inspection Pro</title>
+  
+  <script src="https://cdn.jsdelivr.net/npm/react@18/umd/react.development.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/zod@3/dist/zod.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/react-hook-form@7/dist/index.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@dnd-kit/core@6/dist/dnd-kit-core.umd.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@dnd-kit/sortable@7/dist/dnd-kit-sortable.umd.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@dnd-kit/utilities@3/dist/dnd-kit-utilities.umd.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1/dist/html2canvas.min.js"></script>
+
+  <style>
+    :root { --bg: #f9fafb; --card: white; --text: #1f2937; --primary: #3b82f6; --danger: #ef4444; --success: #10b981; }
+    [data-theme="dark"] { --bg: #111827; --card: #1f2937; --text: #f3f4f6; --primary: #60a5fa; --danger: #f87171; --success: #34d399; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, sans-serif; background: var(--bg); color: var(--text); padding: 1rem; transition: all 0.3s; }
+    .container { max-width: 900px; margin: 0 auto; background: var(--card); padding: 2rem; border-radius: 16px; box-shadow: 0 10px 30px rgba(0,0,0,0.1); }
+    h1 { text-align: center; margin-bottom: 1.5rem; color: var(--primary); font-weight: 800; }
+    input, textarea, button { width: 100%; padding: 0.75rem; margin: 0.5rem 0; border: 2px solid #e5e7eb; border-radius: 8px; font-size: 1rem; transition: all 0.2s; }
+    input:focus, textarea:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(59,130,246,0.2); }
+    button { font-weight: bold; cursor: pointer; border: none; color: white; }
+    button:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(0,0,0,0.15); }
+    .item { display: flex; gap: 0.75rem; align-items: flex-start; padding: 1rem; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; margin-bottom: 0.75rem; }
+    .drag-handle { cursor: grab; font-size: 1.5rem; padding: 0.25rem; border-radius: 6px; background: #e2e8f0; }
+    .drag-handle:active { cursor: grabbing; background: var(--primary); color: white; }
+    .remove { background: var(--danger); padding: 0.5rem 1rem; font-size: 0.9rem; width: auto; }
+    .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 1.5rem; }
+    .btn-primary { background: var(--primary); flex: 1; }
+    .btn-success { background: var(--success); }
+    .theme-toggle { position: fixed; top: 1rem; right: 1rem; background: var(--primary); width: 50px; height: 50px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; box-shadow: 0 4px 12px rgba(0,0,0,0.2); z-index: 1000; }
+    .print-only { display: none; }
+    @media print { .no-print { display: none !important; } .print-only { display: block !important; } }
+  </style>
+</head>
+<body>
+  <button class="theme-toggle no-print" id="themeToggle">Theme</button>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useForm, useFieldArray } = ReactHookForm;
+    const { z } = zod;
+    const { DndContext, closestCenter, useSensor, useSensors, PointerSensor, KeyboardSensor } = DndKitCore;
+    const { SortableContext, verticalListSortingStrategy } = DndKitSortable;
+    const { useSortable } = DndKitSortable;
+    const { CSS } = DndKitUtilities;
+
+    const itemSchema = z.object({
+      id: z.string(),
+      description: z.string().min(1, "Champ obligatoire"),
+      checked: z.boolean(),
+      notes: z.string().optional(),
+    });
+    const formSchema = z.object({
+      title: z.string().min(1, "Titre requis"),
+      items: z.array(itemSchema).min(1, "Minimum 1 item"),
+    });
+
+    function SortableItem({ id, children }) {
+      const { attributes, listeners, setNodeRef, transform, isDragging } = useSortable({ id });
+      const style = { transform: CSS.Transform.toString(transform), opacity: isDragging ? 0.6 : 1, transition: 'all 0.2s ease' };
+      return (
+        <div ref={setNodeRef} style={style} className="item">
+          <div {...attributes} {...listeners} className="drag-handle">Menu</div>
+          {children}
+        </div>
+      );
+    }
+
+    function App() {
+      const { register, control, handleSubmit, formState: { errors }, getValues, setValue } = useForm({
+        resolver: async (data) => {
+          try { formSchema.parse(data); return { values: data, errors: {} }; }
+          catch (e) { return { values: {}, errors: e.formErrors.fieldErrors }; }
+        },
+        defaultValues: { title: "", items: [] }
+      });
+
+      const { fields, append, remove, swap } = useFieldArray({ control, name: "items" });
+      const sensors = useSensors(useSensor(PointerSensor), useSensor(KeyboardSensor));
+
+      React.useEffect(() => {
+        const saved = localStorage.getItem('inspection-checklist');
+        if (saved) {
+          const data = JSON.parse(saved);
+          setValue('title', data.title || '');
+          setValue('items', data.items || []);
+        } else {
+          append({ id: Date.now() + "", description: "", checked: false, notes: "" });
+        }
+      }, []);
+
+      React.useEffect(() => {
+        const timeout = setTimeout(() => {
+          const data = getValues();
+          if (data.title || data.items.length > 0) {
+            localStorage.setItem('inspection-checklist', JSON.stringify(data));
+          }
+        }, 1000);
+        return () => clearTimeout(timeout);
+      }, [getValues]);
+
+      const onDragEnd = (e) => {
+        const { active, over } = e;
+        if (!over || active.id === over.id) return;
+        const oldIdx = fields.findIndex(i => i.id === active.id);
+        const newIdx = fields.findIndex(i => i.id === over.id);
+        swap(oldIdx, newIdx);
+      };
+
+      const exportJSON = () => {
+        const data = getValues();
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        download(blob, `${data.title || 'checklist'}_${new Date().toISOString().slice(0,10)}.json`);
+      };
+
+      const exportCSV = () => {
+        const data = getValues();
+        const csv = [
+          "Description,Statut,Notes",
+          ...data.items.map(i => `"${i.description.replace(/"/g, '""')}","${i.checked ? 'Validé' : 'À faire'}","${(i.notes || '').replace(/"/g, '""')}"`)
+        ].join("\n");
+        download(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), `${data.title || 'checklist'}_${new Date().toISOString().slice(0,10)}.csv`);
+      };
+
+      const download = (blob, filename) => {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = filename; a.click();
+        URL.revokeObjectURL(url);
+      };
+
+      const printPDF = () => {
+        const area = document.getElementById('print-area');
+        html2canvas(area, { scale: 2 }).then(canvas => {
+          const img = canvas.toDataURL('image/png');
+          const pdf = new jsPDF('p', 'mm', 'a4');
+          const width = pdf.internal.pageSize.getWidth();
+          const height = (canvas.height * width) / canvas.width;
+          pdf.addImage(img, 'PNG', 0, 0, width, height);
+          pdf.save(`${getValues().title || 'inspection'}_${new Date().toISOString().slice(0,10)}.pdf`);
+        });
+      };
+
+      return (
+        <div className="container" id="print-area">
+          <h1>Inspection Checklist Pro</h1>
+          <p style={{textAlign: 'center', color: '#6b7280', marginBottom: '1rem'}}>Sauvegarde auto • Mode hors-ligne</p>
+
+          <form onSubmit={handleSubmit(() => alert('Checklist sauvegardée !'))}>
+            <input placeholder="Titre (ex: Véhicule #42 - 31/10)" {...register("title")} />
+            {errors.title && <p style={{color: '#ef4444'}}>{errors.title.message}</p>}
+
+            <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+              <SortableContext items={fields.map(f => f.id)} strategy={verticalListSortingStrategy}>
+                {fields.map((field, i) => (
+                  <SortableItem key={field.id} id={field.id}>
+                    <input type="checkbox" {...register(`items.${i}.checked`)} />
+                    <div style={{flex: 1}}>
+                      <input placeholder="Description" {...register(`items.${i}.description`)} />
+                      {errors.items?.[i]?.description && <p style={{color: '#ef4444', fontSize: '0.8rem'}}>{errors.items[i].description.message}</p>}
+                      <textarea placeholder="Notes..." {...register(`items.${i}.notes`)} rows="2" />
+                    </div>
+                    <button type="button" className="remove" onClick={() => remove(i)} disabled={fields.length === 1}>X</button>
+                  </SortableItem>
+                ))}
+              </SortableContext>
+            </DndContext>
+
+            <button type="button" onClick={() => append({ id: Date.now() + "", description: "", checked: false, notes: "" })} style={{background: '#6366f1', margin: '1rem 0'}}>
+              Ajouter un item
+            </button>
+
+            <div className="actions no-print">
+              <button type="submit" className="btn-primary">Sauvegarder</button>
+              <button type="button" onClick={exportJSON} className="btn-success">JSON</button>
+              <button type="button" onClick={exportCSV} className="btn-success">CSV</button>
+              <button type="button" onClick={printPDF} style={{background: '#8b5cf6'}}>PDF</button>
+            </div>
+          </form>
+
+          <div className="print-only" style={{padding: '2rem', textAlign: 'center', fontSize: '0.8rem', color: '#666'}}>
+            <p>Document généré le {new Date().toLocaleString('fr-FR')}</p>
+            <p>Inspection réalisée par : ________________________</p>
+          </div>
+        </div>
+      );
+    }
+
+    document.getElementById('themeToggle').onclick = () => {
+      const isDark = document.body.getAttribute('data-theme') === 'dark';
+      document.body.setAttribute('data-theme', isDark ? 'light' : 'dark');
+      localStorage.setItem('theme', isDark ? 'light' : 'dark');
+    };
+    const savedTheme = localStorage.getItem('theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    document.body.setAttribute('data-theme', savedTheme);
+
+    const script = document.createElement('script');
+    script.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js';
+    script.onload = () => {
+      window.jsPDF = window.jspdf.jsPDF;
+      const root = ReactDOM.createRoot(document.getElementById('root'));
+      root.render(<App />);
+    };
+    document.head.appendChild(script);
+  </script>
+</body>
+</html>
